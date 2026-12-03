@@ -1,0 +1,8 @@
+[dec]
+A(integer)
+R(float)
+[prog]
+read A
+R << A + 1.5
+R << 5
+if A < R then print R

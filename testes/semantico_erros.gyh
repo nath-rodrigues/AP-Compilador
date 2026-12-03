@@ -1,0 +1,13 @@
+[dec]
+A(integer)
+R(float)
+A(float)
+[prog]
+A << 2.5
+R << A + 1.5
+B << 10
+read C
+print D
+A << 10 / (3 - 3)
+if R > A then print A
+A << E + F

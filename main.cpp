@@ -1,6 +1,6 @@
 // Nomes: Nathália Rodrigues (RA 2670097), Felipe Kenzo (RA 2669986)
 /*
- * Analisador Sintatico - Linguagem GYH
+ * Analisadores Sintatico e Semantico - Linguagem GYH
  * Tipo: descendente recursivo (TDP sem backtracking)
  */
 
@@ -9,6 +9,7 @@
 #include <string>
 #include "lexico.h"
 #include "sintatico.h"
+#include "semantico.h"
 
 #ifdef _WIN32
 #include <direct.h>
@@ -62,12 +63,15 @@ int main(int argc, char* argv[]){
 #endif
 
     // com a opcao -t so roda o lexico e imprime a lista de tokens
-    bool soTokens = (argc >= 3 && argv[1][0] == '-' && argv[1][1] == 't');
-    if(argc < 2 || (argv[1][0] == '-' && !soTokens)){
-        cerr << "Uso: " << argv[0] << " [-t] <arquivo.gyh>" << endl;
+    bool soTokens = argc == 3 && string(argv[1]) == "-t";
+    bool soSintatico = argc == 3 && string(argv[1]) == "-s";
+    bool coercao = argc == 3 && string(argv[1]) == "--coercao";
+    if((argc != 2 && !soTokens && !soSintatico && !coercao) ||
+       (argc == 2 && argv[1][0] == '-')){
+        cerr << "Uso: " << argv[0] << " [-t | -s | --coercao] <arquivo.gyh>" << endl;
         return 1;
     }
-    const char *arquivo = soTokens ? argv[2] : argv[1];
+    const char *arquivo = argc == 3 ? argv[2] : argv[1];
 
     // o lexico entrega os tokens e o sintatico vai pedindo um por um
     Lexico lex(arquivo);
@@ -100,6 +104,12 @@ int main(int argc, char* argv[]){
     }
     cout << resultado << endl;
     saida << resultado << endl;
+
+    if(ok && !soSintatico){
+        Semantico sem(coercao);
+        sem.setSaidaErro(saida);
+        ok = sem.analisar(sint.getArvore());
+    }
 
     return ok ? 0 : 1;
 }

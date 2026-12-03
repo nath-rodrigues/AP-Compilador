@@ -1,0 +1,12 @@
+[dec]
+A(integer)
+B(integer)
+R(float)
+[prog]
+A << 2 + 3 * 4
+B << A + (10 - 2) * 3
+R << 2.5 + 1.5
+print A
+print B
+print R
+print "Programa valido"

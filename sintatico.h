@@ -6,6 +6,7 @@
 #include <iostream>
 #include "lexico.h"
 #include "token.h"
+#include "arvore.h"
 
 using namespace std;
 
@@ -20,7 +21,7 @@ using namespace std;
 //
 //   Programa            -> '[' dec ']' ListaDeclaracoes '[' prog ']' ListaComandos
 //   ListaDeclaracoes    -> Declaracao { Declaracao }
-//   Declaracao          -> Var '(' TipoVar ')'
+//   Declaracao          -> Var '(' TipoVar ')' | Var '[' TipoVar ']'
 //   TipoVar             -> integer | float
 //   ListaComandos       -> Comando { Comando }
 //   Comando             -> ComandoAtribuicao | ComandoEntrada | ComandoSaida
@@ -48,6 +49,7 @@ struct ErroSintatico {};
 class Sintatico{
     private:
         Lexico &lex;
+        NoPtr raiz;                   // arvore montada durante a analise
         deque<Token*> buffer;         // tokens ja lidos do lexico e ainda nao consumidos
         int erros;                    // qtd de erros sintaticos
         int linhaErro;                // linha do ultimo erro (usada na recuperacao)
@@ -84,6 +86,16 @@ class Sintatico{
             linhaConsumida = t->linha;
             buffer.pop_front();
             delete t;
+        }
+
+        // cria um no antes de consumir o token
+        NoPtr consumirNo(TipoToken tipo, const string &esperado){
+            if(tipoAtual() != tipo){
+                erroEsperado(esperado);
+            }
+            NoPtr no = novoNo(*atual());
+            avancar();
+            return no;
         }
 
         // ---------- erros ----------
@@ -180,7 +192,9 @@ class Sintatico{
                 pularLinhaDoErro();
             }
 
-            listaDeclaracoes();
+            NoPtr declaracoes = novoNo(PCDec, "dec");
+            listaDeclaracoes(*declaracoes);
+            raiz->adicionar(move(declaracoes));
 
             linhaConstrucao = atual()->linha;
             try{
@@ -194,11 +208,13 @@ class Sintatico{
                 }
             }
 
-            listaComandos(false);
+            NoPtr comandos = novoNo(PCProg, "prog");
+            listaComandos(false, *comandos);
+            raiz->adicionar(move(comandos));
         }
 
         // ListaDeclaracoes -> Declaracao { Declaracao }
-        void listaDeclaracoes(){
+        void listaDeclaracoes(No &lista){
             int quantidade = 0;
 
             // a lista acaba no '[' do "[prog]" (ou no fim do arquivo / inicio de um comando)
@@ -206,7 +222,7 @@ class Sintatico{
                   !palavraQueIniciaComando(tipoAtual())){
                 quantidade++;
                 try{
-                    declaracao();
+                    lista.adicionar(declaracao());
                 } catch(ErroSintatico&){
                     pularLinhaDoErro();
                 }
@@ -217,27 +233,40 @@ class Sintatico{
             }
         }
 
-        // Declaracao -> Var '(' TipoVar ')'
-        void declaracao(){
+        // Declaracao -> Var '(' TipoVar ')' | Var '[' TipoVar ']'
+        NoPtr declaracao(){
             linhaConstrucao = atual()->linha;
-            consumir(Var, "nome de variável");
-            consumir(AbrePar, "abre parêntese '('");
-            tipoVar();
-            consumir(FechaPar, "fecha parêntese ')'");
+            NoPtr no = consumirNo(Var, "nome de variável");
+            // mantem os parenteses da AP2 e aceita os colchetes do PDF
+            bool colchetes = tipoAtual() == IniDelim;
+            if(colchetes){
+                avancar();
+            } else {
+                consumir(AbrePar, "'(' ou '['");
+            }
+            no->adicionar(tipoVar());
+            if(colchetes){
+                consumir(FimDelim, "delimitador ']'");
+            } else {
+                consumir(FechaPar, "fecha parêntese ')'");
+            }
+            return no;
         }
 
         // TipoVar -> integer | float
-        void tipoVar(){
+        NoPtr tipoVar(){
             if(tipoAtual() == PCInt || tipoAtual() == PCReal){
+                NoPtr no = novoNo(*atual());
                 avancar();
-            } else {
-                erroEsperado("tipo 'integer' ou 'float'");
+                return no;
             }
+            erroEsperado("tipo 'integer' ou 'float'");
+            return nullptr;
         }
 
         // ListaComandos -> Comando { Comando }
         // dentroDeBloco = true quando eh a lista de um start ... end
-        void listaComandos(bool dentroDeBloco){
+        void listaComandos(bool dentroDeBloco, No &lista){
             int quantidade = 0;
 
             while(tipoAtual() != FimArquivo){
@@ -252,7 +281,7 @@ class Sintatico{
 
                 quantidade++;
                 try{
-                    comando();
+                    lista.adicionar(comando());
                 } catch(ErroSintatico&){
                     sincronizarComando();
                 }
@@ -266,103 +295,122 @@ class Sintatico{
         // Comando -> ComandoAtribuicao | ComandoEntrada | ComandoSaida
         //          | ComandoCondicao | ComandoRepeticao | SubAlgoritmo
         // o primeiro token ja diz qual eh o comando
-        void comando(){
+        NoPtr comando(){
             linhaConstrucao = atual()->linha;
             switch(tipoAtual()){
-                case Var:        comandoAtribuicao(); break;
-                case PCLer:      comandoEntrada();    break;
-                case PCImprimir: comandoSaida();      break;
-                case PCSe:       comandoCondicao();   break;
-                case PCEnqto:    comandoRepeticao();  break;
-                case PCIni:      subAlgoritmo();      break;
+                case Var:        return comandoAtribuicao();
+                case PCLer:      return comandoEntrada();
+                case PCImprimir: return comandoSaida();
+                case PCSe:       return comandoCondicao();
+                case PCEnqto:    return comandoRepeticao();
+                case PCIni:      return subAlgoritmo();
                 default:         erroEsperado("comando");
             }
+            return nullptr;
         }
 
         // ComandoAtribuicao -> Var '<<' ExpressaoAritmetica
-        void comandoAtribuicao(){
-            consumir(Var, "nome de variável");
-            consumir(Atrib, "atribuição '<<'");
-            expressaoAritmetica();
+        NoPtr comandoAtribuicao(){
+            NoPtr var = consumirNo(Var, "nome de variável");
+            NoPtr no = consumirNo(Atrib, "atribuição '<<'");
+            no->adicionar(move(var));
+            no->adicionar(expressaoAritmetica());
+            return no;
         }
 
         // ComandoEntrada -> read Var
-        void comandoEntrada(){
-            consumir(PCLer, "palavra-chave 'read'");
-            consumir(Var, "nome de variável");
+        NoPtr comandoEntrada(){
+            NoPtr no = consumirNo(PCLer, "palavra-chave 'read'");
+            no->adicionar(consumirNo(Var, "nome de variável"));
+            return no;
         }
 
         // ComandoSaida -> print ( Var | Cadeia )
-        void comandoSaida(){
-            consumir(PCImprimir, "palavra-chave 'print'");
+        NoPtr comandoSaida(){
+            NoPtr no = consumirNo(PCImprimir, "palavra-chave 'print'");
             if(tipoAtual() == Var || tipoAtual() == Cadeia){
+                no->adicionar(novoNo(*atual()));
                 avancar();
             } else {
                 erroEsperado("variável ou cadeia");
             }
+            return no;
         }
 
         // ComandoCondicao -> if ExpressaoRelacional then Comando [ else Comando ]
-        void comandoCondicao(){
-            consumir(PCSe, "palavra-chave 'if'");
-            expressaoRelacional();
+        NoPtr comandoCondicao(){
+            NoPtr no = consumirNo(PCSe, "palavra-chave 'if'");
+            no->adicionar(expressaoRelacional());
             consumir(PCEntao, "palavra-chave 'then'");
-            comando();
+            no->adicionar(comando());
             if(tipoAtual() == PCSenao){
                 avancar();
-                comando();
+                no->adicionar(comando());
             }
+            return no;
         }
 
         // ComandoRepeticao -> while ExpressaoRelacional then Comando
-        void comandoRepeticao(){
-            consumir(PCEnqto, "palavra-chave 'while'");
-            expressaoRelacional();
+        NoPtr comandoRepeticao(){
+            NoPtr no = consumirNo(PCEnqto, "palavra-chave 'while'");
+            no->adicionar(expressaoRelacional());
             consumir(PCEntao, "palavra-chave 'then'");
-            comando();
+            no->adicionar(comando());
+            return no;
         }
 
         // SubAlgoritmo -> start ListaComandos end
-        void subAlgoritmo(){
-            consumir(PCIni, "palavra-chave 'start'");
-            listaComandos(true);
+        NoPtr subAlgoritmo(){
+            NoPtr no = consumirNo(PCIni, "palavra-chave 'start'");
+            listaComandos(true, *no);
             consumir(PCFim, "palavra-chave 'end'");
+            return no;
         }
 
         // ExpressaoAritmetica -> TermoAritmetico { ('+' | '-') TermoAritmetico }
-        void expressaoAritmetica(){
-            termoAritmetico();
+        NoPtr expressaoAritmetica(){
+            NoPtr no = termoAritmetico();
             while(tipoAtual() == OpAritSoma || tipoAtual() == OpAritSub){
+                Token op = *atual();
                 avancar();
-                termoAritmetico();
+                NoPtr direita = termoAritmetico();
+                no = binario(op, move(no), move(direita));
             }
+            return no;
         }
 
         // TermoAritmetico -> FatorAritmetico { ('*' | '/') FatorAritmetico }
-        void termoAritmetico(){
-            fatorAritmetico();
+        NoPtr termoAritmetico(){
+            NoPtr no = fatorAritmetico();
             while(tipoAtual() == OpAritMult || tipoAtual() == OpAritDiv){
+                Token op = *atual();
                 avancar();
-                fatorAritmetico();
+                NoPtr direita = fatorAritmetico();
+                no = binario(op, move(no), move(direita));
             }
+            return no;
         }
 
         // FatorAritmetico -> NumInt | NumReal | Var | '(' ExpressaoAritmetica ')'
-        void fatorAritmetico(){
+        NoPtr fatorAritmetico(){
             switch(tipoAtual()){
                 case NumInt:
                 case NumReal:
-                case Var:
+                case Var: {
+                    NoPtr no = novoNo(*atual());
                     avancar();
-                    break;
-                case AbrePar:
+                    return no;
+                }
+                case AbrePar: {
                     avancar();
-                    expressaoAritmetica();
+                    NoPtr no = expressaoAritmetica();
                     consumir(FechaPar, "fecha parêntese ')'");
-                    break;
+                    return no;
+                }
                 default:
                     erroEsperado("número, variável ou '('");
             }
+            return nullptr;
         }
 
         static bool operadorRelacional(TipoToken tipo){
@@ -375,12 +423,15 @@ class Sintatico{
         }
 
         // ExpressaoRelacional -> TermoRelacional { (and | or) TermoRelacional }
-        void expressaoRelacional(){
-            termoRelacional();
+        NoPtr expressaoRelacional(){
+            NoPtr no = termoRelacional();
             while(operadorBooleano(tipoAtual())){
+                Token op = *atual();
                 avancar();
-                termoRelacional();
+                NoPtr direita = termoRelacional();
+                no = binario(op, move(no), move(direita));
             }
+            return no;
         }
 
         // As duas regras do TermoRelacional podem comecar com '(' :
@@ -413,18 +464,21 @@ class Sintatico{
 
         // TermoRelacional -> ExpressaoAritmetica OpRel ExpressaoAritmetica
         //                  | '(' ExpressaoRelacional ')'
-        void termoRelacional(){
+        NoPtr termoRelacional(){
             if(tipoAtual() == AbrePar && parenteseDeExpressaoRelacional()){
                 avancar();
-                expressaoRelacional();
+                NoPtr no = expressaoRelacional();
                 consumir(FechaPar, "fecha parêntese ')'");
+                return no;
             } else {
-                expressaoAritmetica();
+                NoPtr esquerda = expressaoAritmetica();
                 if(!operadorRelacional(tipoAtual())){
                     erroEsperado("operador relacional");
                 }
+                Token op = *atual();
                 avancar();
-                expressaoAritmetica();
+                NoPtr direita = expressaoAritmetica();
+                return binario(op, move(esquerda), move(direita));
             }
         }
 
@@ -442,6 +496,10 @@ class Sintatico{
             saidaErro = &saida;
         }
 
+        const No& getArvore() const{
+            return *raiz;
+        }
+
         int totalErros(){
             return erros;
         }
@@ -449,6 +507,7 @@ class Sintatico{
         // analisa o programa inteiro; devolve true se nao teve nenhum erro
         // (nem lexico nem sintatico)
         bool analisar(){
+            raiz = novoNo(FimArquivo, "programa");
             programa();
             return erros == 0 && lex.totalErros() == 0;
         }

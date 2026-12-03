@@ -598,7 +598,7 @@
 		<transition>
 			<from>26</from>
 			<to>26</to>
-			<read>[^"]</read>
+			<read>[^"\n]</read>
 		</transition>
 		<transition>
 			<from>28</from>
